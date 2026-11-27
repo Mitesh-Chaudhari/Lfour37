@@ -131,6 +131,8 @@ export type OdooInvoice = {
   partnerId: number | null
   partnerName: string | null
   partnerState: string | null
+  /** Best available mobile/phone from res.partner (digits as stored in Odoo). */
+  partnerPhone: string | null
   gstTreatment: string | null
   placeOfSupply: string | null
   lines: OdooInvoiceLine[]
@@ -256,7 +258,7 @@ async function hydrateInvoices(
   ]
   const partnerById = new Map<
     number,
-    { name: string; state: string | null }
+    { name: string; state: string | null; phone: string | null }
   >()
   if (partnerIds.length) {
     const partners = asRecords(
@@ -264,13 +266,16 @@ async function hydrateInvoices(
         "res.partner",
         "search_read",
         [[["id", "in", partnerIds]]],
-        { fields: ["id", "name", "state_id"] }
+        { fields: ["id", "name", "state_id", "mobile", "phone"] }
       )
     )
     for (const partner of partners) {
+      const mobile = str(partner.mobile).trim()
+      const phone = str(partner.phone).trim()
       partnerById.set(num(partner.id), {
         name: str(partner.name),
         state: many2oneName(partner.state_id),
+        phone: mobile || phone || null,
       })
     }
   }
@@ -380,6 +385,7 @@ async function hydrateInvoices(
       partnerId,
       partnerName: partner?.name || many2oneName(move.partner_id),
       partnerState: partner?.state || null,
+      partnerPhone: partner?.phone || null,
       gstTreatment: str(move.l10n_in_gst_treatment) || null,
       placeOfSupply: many2oneName(move.l10n_in_state_id),
       lines: linesByMove.get(id) || [],

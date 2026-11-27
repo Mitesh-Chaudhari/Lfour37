@@ -32,6 +32,14 @@ export const VEBLIKA_TEMPLATE_CONFIG = {
    * Body: {{1}} name, {{2}} order number, {{3}} items, {{4}} COD amount.
    */
   cod_dispatch_confirm: { language: 'en' },
+  /**
+   * Store (Jamnagar / Odoo→ERPNext JMN-INV) invoice receipt.
+   * DOCUMENT header + body: {{1}} name, {{2}} invoice no, {{3}} date, {{4}} amount.
+   */
+  store_invoice_receipt: {
+    language: 'en',
+    includeDocumentHeader: true,
+  },
 } as const
 
 export type VeblikaTemplateName = keyof typeof VEBLIKA_TEMPLATE_CONFIG
@@ -439,4 +447,46 @@ export function buildExchangePickupReceivedParams(
  */
 export function getAbandonedCartUrlButtonParam(path = 'cart'): string {
   return sanitizeWhatsAppParam(path.replace(/^\//, ''), 'cart')
+}
+
+/**
+ * Body params for store_invoice_receipt (DOCUMENT header template).
+ *
+ *   {{1}} customer first name
+ *   {{2}} ERPNext invoice name (JMN-INV-…)
+ *   {{3}} invoice date (e.g. 22 Nov 2026)
+ *   {{4}} grand total (e.g. 2499.00)
+ */
+export function buildStoreInvoiceReceiptParams(input: {
+  customerName: string
+  invoiceName: string
+  invoiceDate: string
+  amountTotal: number | string
+}): string[] {
+  const firstName =
+    String(input.customerName || '')
+      .trim()
+      .split(/\s+/)[0] || 'there'
+
+  let dateLabel = String(input.invoiceDate || '').trim()
+  const parsed = Date.parse(dateLabel)
+  if (Number.isFinite(parsed)) {
+    dateLabel = new Date(parsed).toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
+  }
+
+  const amount = Number(input.amountTotal)
+  const amountLabel = Number.isFinite(amount)
+    ? amount.toFixed(2)
+    : String(input.amountTotal || '0')
+
+  return [
+    sanitizeWhatsAppParam(firstName, 'there'),
+    sanitizeWhatsAppParam(input.invoiceName),
+    sanitizeWhatsAppParam(dateLabel, '-'),
+    sanitizeWhatsAppParam(amountLabel, '0.00'),
+  ]
 }

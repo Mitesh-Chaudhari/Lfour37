@@ -169,3 +169,61 @@ export async function erpMethod(
   }
   return message as Record<string, unknown>
 }
+
+/**
+ * Download a Print Format PDF for a submitted document.
+ * Returns raw PDF bytes (application/pdf).
+ */
+export async function erpDownloadPdf(input: {
+  doctype: string
+  name: string
+  printFormat?: string
+  letterhead?: string | null
+}): Promise<Uint8Array> {
+  if (!isErpNextConfigured()) {
+    throw new ErpNextError("ERPNext is not configured")
+  }
+
+  const format =
+    input.printFormat?.trim() ||
+    process.env.ERPNEXT_INVOICE_PRINT_FORMAT?.trim() ||
+    "Standard"
+
+  const params = new URLSearchParams({
+    doctype: input.doctype,
+    name: input.name,
+    format,
+    no_letterhead: input.letterhead === null ? "1" : "0",
+  })
+  if (input.letterhead) {
+    params.set("letterhead", input.letterhead)
+  }
+
+  const response = await fetch(
+    `${BASE_URL}/api/method/frappe.utils.print_format.download_pdf?${params.toString()}`,
+    {
+      headers: {
+        Authorization: `token ${API_KEY}:${API_SECRET}`,
+        Accept: "application/pdf",
+      },
+    }
+  )
+
+  if (!response.ok) {
+    const raw = await response.text()
+    throw new ErpNextError(
+      `ERPNext PDF download failed (${response.status}): ${raw.slice(0, 300)}`
+    )
+  }
+
+  const buffer = new Uint8Array(await response.arrayBuffer())
+  if (buffer.length < 100) {
+    throw new ErpNextError("ERPNext PDF download returned empty content")
+  }
+  // PDF magic header
+  const head = String.fromCharCode(buffer[0], buffer[1], buffer[2], buffer[3])
+  if (head !== "%PDF") {
+    throw new ErpNextError("ERPNext PDF download did not return a PDF")
+  }
+  return buffer
+}

@@ -48,6 +48,9 @@ interface SendTemplateProps {
   urlButtonParam?: string
   /** Public HTTPS image for Meta IMAGE header templates (Veblika headerParams). */
   headerImageUrl?: string
+  /** Public HTTPS PDF for Meta DOCUMENT header templates (Veblika headerParams). */
+  headerDocumentUrl?: string
+  headerDocumentFilename?: string
 }
 
 async function logWhatsAppMessage(entry: {
@@ -202,6 +205,8 @@ export async function sendWhatsAppTemplate({
   language,
   urlButtonParam,
   headerImageUrl,
+  headerDocumentUrl,
+  headerDocumentFilename,
 }: SendTemplateProps) {
   if (!isWhatsAppConfigured()) {
     logger.warn('WhatsApp template skipped because env is not configured', {
@@ -227,8 +232,24 @@ export async function sendWhatsAppTemplate({
     bodyParams,
   }
 
+  const resolvedHeaderDocument = headerDocumentUrl?.trim()
   const resolvedHeaderImage = headerImageUrl?.trim()
-  if (resolvedHeaderImage) {
+  if (resolvedHeaderDocument) {
+    // DOCUMENT header templates (e.g. store_invoice_receipt): per-send PDF URL.
+    const filename =
+      headerDocumentFilename?.trim() ||
+      resolvedHeaderDocument.split('/').pop() ||
+      'invoice.pdf'
+    payload.headerParams = [
+      {
+        type: 'document',
+        document: {
+          link: resolvedHeaderDocument,
+          filename,
+        },
+      },
+    ]
+  } else if (resolvedHeaderImage) {
     // Veblika accepts Meta-style header media for IMAGE header templates.
     // If the approved template uses a fixed sample image, omit this and Meta
     // will fall back to the sample media.
