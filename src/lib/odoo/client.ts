@@ -131,8 +131,9 @@ export type OdooInvoice = {
   partnerId: number | null
   partnerName: string | null
   partnerState: string | null
-  /** Best available mobile/phone from res.partner (digits as stored in Odoo). */
+  /** Best available phone from res.partner (Odoo 19: phone / phone_sanitized). */
   partnerPhone: string | null
+  partnerEmail: string | null
   gstTreatment: string | null
   placeOfSupply: string | null
   lines: OdooInvoiceLine[]
@@ -258,24 +259,41 @@ async function hydrateInvoices(
   ]
   const partnerById = new Map<
     number,
-    { name: string; state: string | null; phone: string | null }
+    {
+      name: string
+      state: string | null
+      phone: string | null
+      email: string | null
+    }
   >()
   if (partnerIds.length) {
+    // Odoo 19 partner has phone / phone_sanitized (no classic `mobile` field).
     const partners = asRecords(
       await odooExecuteKw(
         "res.partner",
         "search_read",
         [[["id", "in", partnerIds]]],
-        { fields: ["id", "name", "state_id", "mobile", "phone"] }
+        {
+          fields: [
+            "id",
+            "name",
+            "state_id",
+            "phone",
+            "phone_sanitized",
+            "email",
+          ],
+        }
       )
     )
     for (const partner of partners) {
-      const mobile = str(partner.mobile).trim()
+      const sanitized = str(partner.phone_sanitized).trim()
       const phone = str(partner.phone).trim()
+      const email = str(partner.email).trim()
       partnerById.set(num(partner.id), {
         name: str(partner.name),
         state: many2oneName(partner.state_id),
-        phone: mobile || phone || null,
+        phone: sanitized || phone || null,
+        email: email || null,
       })
     }
   }
@@ -386,6 +404,7 @@ async function hydrateInvoices(
       partnerName: partner?.name || many2oneName(move.partner_id),
       partnerState: partner?.state || null,
       partnerPhone: partner?.phone || null,
+      partnerEmail: partner?.email || null,
       gstTreatment: str(move.l10n_in_gst_treatment) || null,
       placeOfSupply: many2oneName(move.l10n_in_state_id),
       lines: linesByMove.get(id) || [],
