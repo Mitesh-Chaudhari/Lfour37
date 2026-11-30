@@ -6,7 +6,7 @@ import {
   sendWhatsAppTemplate,
 } from '@/lib/whatsapp'
 import { buildStoreInvoiceReceiptParams } from '@/lib/whatsapp/templates'
-import { erpDownloadPdf, erpGetList } from '@/lib/erpnext/client'
+import { erpDownloadPdf, erpGet, erpGetList } from '@/lib/erpnext/client'
 
 const TEMPLATE_NAME = 'store_invoice_receipt'
 const STORAGE_BUCKET = 'product-images'
@@ -20,10 +20,21 @@ export type NotifyStoreInvoiceInput = {
   /** ISO date YYYY-MM-DD */
   invoiceDate: string
   amountTotal: number
-  /** Prefer Odoo partner mobile/phone */
+  /** Prefer known phone */
   phone?: string | null
   /** ERPNext Customer name — used to look up mobile_no if phone missing */
   erpCustomer?: string | null
+  /** Manual Send may resend; auto/dedupe skips prior successful sends */
+  force?: boolean
+}
+
+export type SendStoreInvoiceResult = {
+  ok: boolean
+  invoiceName: string
+  phone?: string
+  skipped?: boolean
+  reason?: string
+  error?: string
 }
 
 function isValidInPhone(phone: string | null | undefined): phone is string {
@@ -115,35 +126,36 @@ async function uploadInvoicePdf(
 }
 
 /**
- * Send Veblika store_invoice_receipt after a JMN-INV is created from Odoo.
- * Failures are logged and never thrown — invoice sync must not roll back.
+ * Send Veblika store_invoice_receipt for a known invoice payload.
  */
 export async function notifyStoreInvoiceReceipt(
   input: NotifyStoreInvoiceInput
-): Promise<unknown | null> {
+): Promise<SendStoreInvoiceResult> {
   if (!isWhatsAppConfigured()) {
-    logger.warn('Store invoice WhatsApp skipped — WhatsApp not configured', {
+    return {
+      ok: false,
       invoiceName: input.invoiceName,
-    })
-    return null
+      error: 'WhatsApp is not configured',
+    }
   }
 
   const phone = await resolvePhone(input.phone, input.erpCustomer)
   if (!phone) {
-    logger.warn('Store invoice WhatsApp skipped — no customer phone', {
+    return {
+      ok: false,
       invoiceName: input.invoiceName,
-      customerName: input.customerName,
-      erpCustomer: input.erpCustomer,
-    })
-    return null
+      error: 'Customer has no mobile/phone on ERPNext Customer',
+    }
   }
 
-  if (await alreadySent(input.invoiceName, phone)) {
-    logger.info('Store invoice WhatsApp skipped — already sent', {
+  if (!input.force && (await alreadySent(input.invoiceName, phone))) {
+    return {
+      ok: true,
+      skipped: true,
       invoiceName: input.invoiceName,
       phone: normalizePhone(phone),
-    })
-    return null
+      reason: 'Already sent',
+    }
   }
 
   try {
@@ -151,7 +163,10 @@ export async function notifyStoreInvoiceReceipt(
       doctype: 'Sales Invoice',
       name: input.invoiceName,
     })
-    const { publicUrl, filename } = await uploadInvoicePdf(input.invoiceName, pdf)
+    const { publicUrl, filename } = await uploadInvoicePdf(
+      input.invoiceName,
+      pdf
+    )
 
     const variables = buildStoreInvoiceReceiptParams({
       customerName: input.customerName,
@@ -160,18 +175,78 @@ export async function notifyStoreInvoiceReceipt(
       amountTotal: input.amountTotal,
     })
 
-    return await sendWhatsAppTemplate({
+    const sent = await sendWhatsAppTemplate({
       phone,
       templateName: TEMPLATE_NAME,
       variables,
       headerDocumentUrl: publicUrl,
       headerDocumentFilename: filename,
     })
+
+    if (!sent) {
+      return {
+        ok: false,
+        invoiceName: input.invoiceName,
+        phone: normalizePhone(phone),
+        error: 'Veblika send failed — check whatsapp_logs',
+      }
+    }
+
+    return {
+      ok: true,
+      invoiceName: input.invoiceName,
+      phone: normalizePhone(phone),
+    }
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
     logger.error('Store invoice WhatsApp failed', {
       invoiceName: input.invoiceName,
-      error: error instanceof Error ? error.message : String(error),
+      error: message,
     })
-    return null
+    return {
+      ok: false,
+      invoiceName: input.invoiceName,
+      phone: normalizePhone(phone),
+      error: message,
+    }
   }
+}
+
+/**
+ * Manual Send from ERPNext: load Sales Invoice + Customer phone, then WhatsApp.
+ */
+export async function sendStoreInvoiceFromErpNext(
+  invoiceName: string,
+  options: { force?: boolean } = {}
+): Promise<SendStoreInvoiceResult> {
+  const name = String(invoiceName || '').trim()
+  if (!name) {
+    return { ok: false, invoiceName: '', error: 'invoice_name is required' }
+  }
+
+  const doc = await erpGet('Sales Invoice', name)
+  if (!doc?.name) {
+    return { ok: false, invoiceName: name, error: 'Sales Invoice not found' }
+  }
+  if (Number(doc.docstatus) !== 1) {
+    return {
+      ok: false,
+      invoiceName: name,
+      error: 'Only submitted Sales Invoices can be sent',
+    }
+  }
+
+  const customer = String(doc.customer || '').trim()
+  const customerName = String(
+    doc.customer_name || doc.customer || 'Customer'
+  ).trim()
+
+  return notifyStoreInvoiceReceipt({
+    invoiceName: name,
+    customerName,
+    invoiceDate: String(doc.posting_date || '').slice(0, 10),
+    amountTotal: Number(doc.grand_total) || 0,
+    erpCustomer: customer,
+    force: options.force !== false,
+  })
 }

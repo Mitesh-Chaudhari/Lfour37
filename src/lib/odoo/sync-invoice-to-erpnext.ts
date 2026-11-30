@@ -19,7 +19,6 @@ import {
   type OdooInvoice,
   type OdooPaymentInfo,
 } from "@/lib/odoo/client"
-import { notifyStoreInvoiceReceipt } from "@/lib/whatsapp/store-invoice"
 
 const CURSOR_KEY = "odoo_erpnext_last_move_id"
 const COMPANY = "Yadevi Lifestyle Private Limited"
@@ -324,21 +323,33 @@ async function listErpOdooLinks(): Promise<{
 
 async function ensureCustomer(invoice: OdooInvoice): Promise<string> {
   const phone = invoice.partnerPhone?.trim() || ""
+  const email = invoice.partnerEmail?.trim() || ""
+
+  const contactPatch: Record<string, string> = {}
+  if (phone) contactPatch.mobile_no = phone
+  if (email) contactPatch.email_id = email
 
   if (invoice.partnerId) {
     const byOdoo = await erpGetList(
       "Customer",
       [["custom_odoo_partner_id", "=", String(invoice.partnerId)]],
-      ["name", "mobile_no"]
+      ["name", "mobile_no", "email_id"]
     )
     const found = byOdoo[0]?.name
     if (typeof found === "string" && found) {
       const existingMobile = String(byOdoo[0]?.mobile_no || "").trim()
-      if (phone && !existingMobile) {
+      const existingEmail = String(byOdoo[0]?.email_id || "").trim()
+      const patch: Record<string, string> = {}
+      if (phone && phone !== existingMobile) patch.mobile_no = phone
+      if (email && email !== existingEmail) patch.email_id = email
+      if (Object.keys(patch).length > 0) {
         try {
-          await erpUpdate("Customer", found, { mobile_no: phone })
-        } catch {
-          // Best-effort; WhatsApp can still use Odoo phone.
+          await erpUpdate("Customer", found, patch)
+        } catch (error) {
+          logger.warn("Could not update ERPNext Customer contact from Odoo", {
+            customer: found,
+            error: error instanceof Error ? error.message : String(error),
+          })
         }
       }
       return found
@@ -357,7 +368,7 @@ async function ensureCustomer(invoice: OdooInvoice): Promise<string> {
     customer_group: CUSTOMER_GROUP,
     territory: TERRITORY,
     gst_category: gstCategory(invoice.gstTreatment),
-    ...(phone ? { mobile_no: phone } : {}),
+    ...contactPatch,
     ...(invoice.partnerId
       ? { custom_odoo_partner_id: String(invoice.partnerId) }
       : {}),
@@ -655,25 +666,7 @@ async function createErpInvoice(invoice: OdooInvoice): Promise<string> {
 
   await submitDocument("Sales Invoice", name)
   await ensurePayment(invoice, customer, name, invoice.payments)
-
-  // Fire-and-forget WhatsApp invoice PDF (never fail the sync).
-  try {
-    const submitted = await erpGet("Sales Invoice", name)
-    await notifyStoreInvoiceReceipt({
-      invoiceName: name,
-      customerName: invoice.partnerName || customer,
-      invoiceDate: String(submitted.posting_date || invoice.date).slice(0, 10),
-      amountTotal: Number(submitted.grand_total ?? invoice.amountTotal) || 0,
-      phone: invoice.partnerPhone,
-      erpCustomer: customer,
-    })
-  } catch (error) {
-    logger.warn("Store invoice WhatsApp notify failed after sync", {
-      invoice: name,
-      error: error instanceof Error ? error.message : String(error),
-    })
-  }
-
+  // WhatsApp is manual from ERPNext ("Send → Send WhatsApp"), not automatic.
   return name
 }
 
